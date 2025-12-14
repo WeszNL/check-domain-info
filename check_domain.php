@@ -127,17 +127,28 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
         return $parts['host'] ?? false;  // Return the hostname part of the URL
     }
 
+    function e($value)
+    {
+        return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+    }
+
     // Highlight customer
     function highlightText($text, $highlight)
     {
-        if ($highlight) {
-            return str_ireplace(
-                $highlight,
-                "<span style='background-color: yellow;'>$highlight</span>",
-                $text
-            );
+        $safeText = e($text);
+        if ($highlight === null || $highlight === '') {
+            return $safeText;
         }
-        return $text;
+
+        $pattern = '/' . preg_quote($highlight, '/') . '/i';
+
+        return preg_replace_callback(
+            $pattern,
+            function ($matches) {
+                return "<span style='background-color: yellow;'>" . e($matches[0]) . "</span>";
+            },
+            $safeText
+        );
     }
 
     function getCountryInfo($ip)
@@ -170,6 +181,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
         return empty($ipv6Addresses) ? null : reset($ipv6Addresses);
     }
 
+    function isPublicIp($ip)
+    {
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+    }
+
 
     function checkSSLCertificate($domain)
     {
@@ -192,7 +208,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
         );
 
         if (!$socket) {
-            echo "<p class='expired'>Error: Failed to connect to $domain: $errstr ($errno).</p>";
+            echo "<p class='expired'>Error: Failed to connect to " . e($domain) . ": " . e($errstr) . " ($errno).</p>";
             return;
         }
 
@@ -201,13 +217,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
         fclose($socket);
 
         if (!$peerCert) {
-            echo "<p class='expired'>Error: Could not retrieve the SSL certificate for $domain.</p>";
+            echo "<p class='expired'>Error: Could not retrieve the SSL certificate for " . e($domain) . ".</p>";
             return;
         }
 
         $sslCertificate = openssl_x509_parse($peerCert);
         if (!$sslCertificate) {
-            echo "<p class='expired'>Error: Failed to retrieve SSL certificate information for $domain.</p>";
+            echo "<p class='expired'>Error: Failed to retrieve SSL certificate information for " . e($domain) . ".</p>";
             return;
         }
 
@@ -252,16 +268,16 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
                     $displayDomain = preg_replace('/^DNS:/i', '', $altNamesArray[0]);
                 }
             }
-            echo "<h2>SSL Certificate Error for $domain:</h2>";
+            echo "<h2>SSL Certificate Error for " . e($domain) . ":</h2>";
             echo "<ul>";
-            echo "<li class='expired'><strong>Error:</strong> Certificate is NOT valid for $domain.</li>";
-            echo "<li><strong>Reason:</strong> The certificate is issued for: $displayDomain</li>";
+            echo "<li class='expired'><strong>Error:</strong> Certificate is NOT valid for " . e($domain) . ".</li>";
+            echo "<li><strong>Reason:</strong> The certificate is issued for: " . e($displayDomain) . "</li>";
             echo "</ul>";
             return;
         }
 
         // If the domain matches, output full certificate details
-        echo "<h2>SSL Certificate Information for $domain:</h2>";
+        echo "<h2>SSL Certificate Information for " . e($domain) . ":</h2>";
         echo "<ul>";
 
         if ($daysUntilExpiration < 0) {
@@ -271,13 +287,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
         } else {
             echo "<li><strong>Status:</strong> Valid ($daysUntilExpiration days remaining, expires on $expiresOn)</li>";
         }
-        echo "<li><strong>Issued By:</strong> $issuedBy</li>";
-        echo "<li><strong>Common Name (CN):</strong> $subjectCN</li>";
+        echo "<li><strong>Issued By:</strong> " . e($issuedBy) . "</li>";
+        echo "<li><strong>Common Name (CN):</strong> " . e($subjectCN) . "</li>";
         if (!empty($altNames)) {
-            echo "<li><strong>Subject Alternative Names:</strong> $altNames</li>";
+            echo "<li><strong>Subject Alternative Names:</strong> " . e($altNames) . "</li>";
         }
-        echo "<li><strong>Serial Number:</strong> $serialNumber</li>";
-        echo "<li><strong>Fingerprint (SHA1):</strong> $fingerprint</li>";
+        echo "<li><strong>Serial Number:</strong> " . e($serialNumber) . "</li>";
+        echo "<li><strong>Fingerprint (SHA1):</strong> " . e($fingerprint) . "</li>";
 
         if ($issuerInfo === $subjectInfo) {
             echo "<li class='expired'><strong>Note:</strong> The certificate appears to be self-signed.</li>";
@@ -302,7 +318,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
         if (!preg_match($domainPattern, $domain)) {
             echo "<p>Error: please use a valid domain.com or subdomain format.</p>";
         } else {
-            echo "<h2>Results for: $domain</h2>";
+            $safeDomain = e($domain);
+            echo "<h2>Results for: $safeDomain</h2>";
             // Resolve domain name to IP
             $ipv4 = gethostbyname($domain);
             $ipv6 = getIPv6($domain);
@@ -322,7 +339,17 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
             }
 
             if ($ipv4 === $domain && $ipv6 === null && (empty($nsResponse) || !is_array($nsResponse->answer)) && (empty($mxResponse) || !is_array($mxResponse->answer))) {
-                echo "<p class='expired'>Error: Domain $domain does not exist or is not registered.</p>";
+                echo "<p class='expired'>Error: Domain $safeDomain does not exist or is not registered.</p>";
+                return;
+            }
+
+            if (filter_var($ipv4, FILTER_VALIDATE_IP) && !isPublicIp($ipv4)) {
+                echo "<p class='expired'>Error: The resolved IPv4 address for $safeDomain is not publicly routable.</p>";
+                return;
+            }
+
+            if ($ipv6 !== null && !isPublicIp($ipv6)) {
+                echo "<p class='expired'>Error: The resolved IPv6 address for $safeDomain is not publicly routable.</p>";
                 return;
             }
 
@@ -331,7 +358,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
             $countryNameIPv4 = $countryInfoIPv4["countryName"];
             echo "<p>Resolved IPv4 Address: " .
                 highlightText($ipv4, $highlightOrg) .
-                " (" . $countryNameIPv4 . ")</p>";
+                " (" . e($countryNameIPv4) . ")</p>";
 
             // Check if it's a subdomain before checking www records and matching IPv6
             if (substr_count($domain, '.') === 1) {
@@ -373,7 +400,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
             // Query MX records for the domain using Net_DNS2
             $mxResponse = $resolver->query($domain, "MX");
 
-            echo "<h2>Mail Servers (MX) for $domain:</h2>";
+            echo "<h2>Mail Servers (MX) for $safeDomain:</h2>";
             echo "<ul>";
 
             // Check if MX records are present and contain valid mail servers
@@ -389,7 +416,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
                 echo "</ul>";
             } else {
                 // If MX records are not available or do not contain valid mail servers, display a notice
-                echo "<p>No valid mail server information available for $domain.</p>";
+                echo "<p>No valid mail server information available for $safeDomain.</p>";
             }
 
             // Query NS records for the subdomain using Net_DNS2
@@ -404,7 +431,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
                 });
 
                 if (!empty($nsAuthorityRecords)) {
-                    echo "<h2>Name Servers (NS) for $domain:</h2>";
+                    echo "<h2>Name Servers (NS) for $safeDomain:</h2>";
                     echo "<ul>";
                     foreach ($nsAuthorityRecords as $authorityRecord) {
                         $nsdname = isset($authorityRecord->nsdname) ? $authorityRecord->nsdname : 'N/A';
@@ -418,7 +445,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
                     $parentNSResponse = $resolver->query($parentDomain, "NS");
 
                     if ($parentNSResponse) {
-                        echo "<h2>Name Servers (NS) for $domain (using parent domain $parentDomain):</h2>";
+                        echo "<h2>Name Servers (NS) for $safeDomain (using parent domain " . e($parentDomain) . "):</h2>";
                         echo "<ul>";
                         foreach ($parentNSResponse->answer as $ns) {
                             $nsdname = isset($ns->nsdname) ? $ns->nsdname : 'N/A';
@@ -435,7 +462,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
                 $parentDomain = implode('.', array_slice(explode('.', $domain), -2));
                 $parentNSResponse = $resolver->query($parentDomain, "NS");
                 if ($parentNSResponse) {
-                    echo "<h2>Name Servers (NS) for $domain (using parent domain $parentDomain):</h2>";
+                    echo "<h2>Name Servers (NS) for $safeDomain (using parent domain " . e($parentDomain) . "):</h2>";
                     echo "<ul>";
                     foreach ($parentNSResponse->answer as $ns) {
                         $nsdname = isset($ns->nsdname) ? $ns->nsdname : 'N/A';
@@ -451,7 +478,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
             // Query SPF records for the domain using dns_get_record
             $txtRecords = dns_get_record($domain, DNS_TXT);
             if ($txtRecords) {
-                echo "<h2>TXT Records (SPF) for $domain:</h2>";
+                echo "<h2>TXT Records (SPF) for $safeDomain:</h2>";
                 echo "<ul>";
                 foreach ($txtRecords as $record) {
                     if (
@@ -468,7 +495,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["domain"])) {
             }
             $dmarcRecords = dns_get_record("_dmarc." . $domain, DNS_TXT);
             if ($dmarcRecords) {
-                echo "<h2>DMARC Record for $domain:</h2>";
+                echo "<h2>DMARC Record for $safeDomain:</h2>";
                 echo "<ul>";
                 foreach ($dmarcRecords as $record) {
                     if (
