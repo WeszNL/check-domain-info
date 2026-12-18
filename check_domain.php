@@ -555,9 +555,9 @@ function showIp(string $ip): void
     echo '<a href="' . e(lookupUrl($ip)) . '">' . marked($ip) . '</a>';
 }
 
-function showTxt(string $name, ?array $records): void
+function showTxt(string $name, ?array $records, string $heading): void
 {
-    echo '<h4>' . e($name) . '</h4>';
+    echo '<h2>' . e($heading) . ' for ' . e($name) . ':</h2>';
     $records = findTxt($name, $records);
     if ($records === null) {
         echo '<p class="muted">TXT lookup failed.</p>';
@@ -565,30 +565,30 @@ function showTxt(string $name, ?array $records): void
     }
     if (!$records) {
         echo '<p class="muted">No TXT records found for this name.</p>';
+        return;
     }
+    echo '<ul>';
     foreach ($records as $record) {
         $txt = txtValue($record);
         [$type, $fields] = describeTxt($txt);
-        echo '<div class="record"><strong>' . e($type) . '</strong>';
+        echo '<li><strong>' . e($type) . ':</strong> ' . marked($txt);
         if (strtolower(rtrim($record['host'], '.')) !== $name) {
             echo ' <small class="muted">via ' . e($record['host']) . '</small>';
         }
+        echo ' <small class="muted">TTL ' . e($record['ttl']) . ' s</small>';
         if ($fields) {
-            echo '<ul class="parts">';
+            echo '<details><summary>Parsed ' . e($type) . ' fields</summary><ul class="parts">';
             foreach ($fields as $field) {
-                echo '<li><code>' . marked($field) . '</code></li>';
+                echo '<li>' . marked($field) . '</li>';
             }
-            echo '</ul>';
-            echo '<details><summary>Raw value</summary><div class="detail-body"><code>'
-                . marked($txt) . '</code></div></details>';
-        } else {
-            echo '<p><code>' . marked($txt) . '</code></p>';
+            echo '</ul></details>';
         }
-        echo '<span class="muted">TTL ' . e($record['ttl']) . ' s</span></div>';
+        echo '</li>';
     }
+    echo '</ul>';
 }
 
-function showDomain(string $name, ?array $records, array $addresses, array $metadata): void
+function showDomainAddresses(?array $records, array $addresses, array $metadata): void
 {
     ?>
     <div class="addresses">
@@ -613,48 +613,85 @@ function showDomain(string $name, ?array $records, array $addresses, array $meta
         <?php endforeach; ?>
     </div>
     <?php if ($records === null): ?><p class="muted">The DNS resolver returned an error.</p><?php endif; ?>
+    <?php
+}
+
+function showDomainRecords(string $name, ?array $records, ?string $root = null, ?array $rootRecords = null): void
+{
+    $owned = [];
+    foreach ($records ?? [] as $record) {
+        if (strtolower(rtrim($record['host'], '.')) === $name) {
+            $owned[$record['type']][] = $record;
+        }
+    }
+
+    echo '<h2>Mail Servers (MX) for ' . e($name) . ':</h2>';
+    if (empty($owned['MX'])) {
+        echo '<p class="muted">No MX records found for this name.</p>';
+    } else {
+        echo '<ul>';
+        foreach ($owned['MX'] as $record) {
+            echo '<li><strong>Mail Exchanger:</strong> ' . marked($record['target'] ?: '.')
+                . ' (Priority: ' . e($record['pri']) . ') <small class="muted">TTL ' . e($record['ttl']) . ' s</small></li>';
+        }
+        echo '</ul>';
+    }
+
+    $nameServers = $owned['NS'] ?? [];
+    $nsSource = $name;
+    if (!$nameServers && $root !== null && $root !== $name) {
+        $nameServers = array_filter($rootRecords ?? [], static fn (array $record): bool =>
+            $record['type'] === 'NS' && strtolower(rtrim($record['host'], '.')) === $root
+        );
+        if ($nameServers) {
+            $nsSource = $root;
+        }
+    }
+    echo '<h2>Name Servers (NS) for ' . e($name)
+        . ($nsSource !== $name ? ' (using registered domain ' . e($nsSource) . ')' : '') . ':</h2>';
+    if (!$nameServers) {
+        echo '<p class="muted">No NS records found for this name.</p>';
+    } else {
+        echo '<ul>';
+        foreach ($nameServers as $record) {
+            echo '<li><strong>Name Server:</strong> ' . marked($record['target'])
+                . ' <small class="muted">TTL ' . e($record['ttl']) . ' s</small></li>';
+        }
+        echo '</ul>';
+    }
+
+    showTxt($name, $records, 'TXT Records (SPF and other TXT)');
+    if (!str_contains($name, '_')) {
+        $dmarc = '_dmarc.' . $name;
+        if (strlen($dmarc) <= 253) {
+            showTxt($dmarc, dnsRecords($dmarc, DNS_TXT | DNS_CNAME), 'DMARC Records');
+        }
+    }
+
+    ?>
     <details>
-        <summary>DNS records</summary>
+        <summary>Additional DNS records (CNAME, CAA, SOA)</summary>
         <div class="detail-body">
         <?php
         $found = false;
-        foreach ($records ?? [] as $record) {
-            if (strtolower(rtrim($record['host'], '.')) !== $name) {
-                continue;
-            }
-            $value = match ($record['type']) {
-                'CNAME', 'NS' => $record['target'],
-                'MX' => (int) $record['pri'] . ' ' . ($record['target'] ?: '.'),
-                'CAA' => $record['flags'] . ' ' . $record['tag'] . ' ' . $record['value'],
-                'SOA' => $record['mname'] . ' · ' . $record['rname'] . ' · serial ' . $record['serial']
-                    . ' · refresh ' . $record['refresh'] . ' · retry ' . $record['retry']
-                    . ' · expire ' . $record['expire'] . ' · minimum TTL ' . $record['minimum-ttl'],
-                default => null,
-            };
-            if ($value !== null) {
+        foreach (['CNAME', 'CAA', 'SOA'] as $type) {
+            foreach ($owned[$type] ?? [] as $record) {
+                $value = match ($type) {
+                    'CNAME' => $record['target'],
+                    'CAA' => $record['flags'] . ' ' . $record['tag'] . ' ' . $record['value'],
+                    'SOA' => $record['mname'] . ' · ' . $record['rname'] . ' · serial ' . $record['serial']
+                        . ' · refresh ' . $record['refresh'] . ' · retry ' . $record['retry']
+                        . ' · expire ' . $record['expire'] . ' · minimum TTL ' . $record['minimum-ttl'],
+                };
                 $found = true;
-                echo '<p><strong>' . e($record['type']) . '</strong> <code>' . marked($value)
-                    . '</code> <small class="muted">TTL ' . e($record['ttl']) . ' s</small></p>';
+                echo '<p><strong>' . e($type) . ':</strong> ' . marked($value)
+                    . ' <small class="muted">TTL ' . e($record['ttl']) . ' s</small></p>';
             }
         }
         if (!$found) {
-            echo '<p class="muted">No CNAME, NS, MX, CAA or SOA records found for this name.</p>';
+            echo '<p class="muted">No CNAME, CAA or SOA records found for this name.</p>';
         }
         ?>
-        </div>
-    </details>
-    <details>
-        <summary>TXT, SPF and DMARC</summary>
-        <div class="detail-body">
-            <?php
-            showTxt($name, $records);
-            if (!str_contains($name, '_')) {
-                $dmarc = '_dmarc.' . $name;
-                if (strlen($dmarc) <= 253) {
-                    showTxt($dmarc, dnsRecords($dmarc, DNS_TXT | DNS_CNAME));
-                }
-            }
-            ?>
         </div>
     </details>
     <?php
@@ -692,7 +729,7 @@ function showWarnings(array $warnings): void
     echo '</ul>';
 }
 
-function showTls(?string $ip, array $tls): void
+function showTls(string $name, ?string $ip, array $tls): void
 {
     $status = match ($tls['verified'] ?? null) {
         true => 'Verified',
@@ -700,50 +737,45 @@ function showTls(?string $ip, array $tls): void
         null => !empty($tls['timedOut']) ? 'Timeout' : ($ip === null ? 'No public IP' : 'Unavailable'),
     };
     ?>
-    <details>
-        <summary>TLS certificate <span><?= e($status) ?></span></summary>
-        <div class="detail-body">
-            <?php
-            if ($ip === null) {
-                echo '<p class="muted">No public IP address for a TLS check.</p>';
-            } else {
-                echo '<p><code>' . e(str_contains($ip, ':') ? "[$ip]:443" : "$ip:443") . '</code></p>';
-                if (!isset($tls['verified'])) {
-                    echo !empty($tls['unsupported'])
-                        ? '<p class="muted">TLS checks require PHP 8.2 or newer and OpenSSL.</p>'
-                        : (!empty($tls['timedOut'])
-                        ? '<p class="muted">The TLS connection timed out.</p>'
-                        : '<p class="muted">No TLS certificate retrieved.</p>');
-                } else {
-                    echo $tls['verified']
-                        ? '<p class="good">Certificate verified for this hostname.</p>'
-                        : '<p class="warning">TLS verification failed. The presented certificate is shown below.</p>';
-                    $fields = [
-                        'Issuer' => implode(', ', (array) $tls['issuer']),
-                        'Common name' => implode(', ', (array) $tls['subject']),
-                        'Subject alternative names' => $tls['san'],
-                        'Valid from' => $tls['from'] === null ? '' : gmdate('Y-m-d H:i:s', $tls['from']) . ' UTC',
-                        'Valid until' => $tls['until'] === null ? '' : gmdate('Y-m-d H:i:s', $tls['until']) . ' UTC',
-                        'SHA-256' => $tls['fingerprint'],
-                    ];
-                    showFields($fields);
-                }
-            }
-            ?>
-        </div>
-    </details>
+    <h2>SSL Certificate Information for <?= e($name) ?>:</h2>
     <?php
+    echo '<p><strong>Status:</strong> ' . e($status) . '</p>';
+    if ($ip === null) {
+        echo '<p class="muted">No public IP address for a TLS check.</p>';
+    } else {
+        echo '<p><strong>Endpoint:</strong> ' . e(str_contains($ip, ':') ? "[$ip]:443" : "$ip:443") . '</p>';
+        if (!isset($tls['verified'])) {
+            echo !empty($tls['unsupported'])
+                ? '<p class="muted">TLS checks require PHP 8.2 or newer and OpenSSL.</p>'
+                : (!empty($tls['timedOut'])
+                ? '<p class="muted">The TLS connection timed out.</p>'
+                : '<p class="muted">No TLS certificate retrieved.</p>');
+        } else {
+            echo $tls['verified']
+                ? '<p class="good">Certificate verified for this hostname.</p>'
+                : '<p class="warning">TLS verification failed. The presented certificate is shown below.</p>';
+            $fields = [
+                'Issuer' => implode(', ', (array) $tls['issuer']),
+                'Common name' => implode(', ', (array) $tls['subject']),
+                'Subject alternative names' => $tls['san'],
+                'Valid from' => $tls['from'] === null ? '' : gmdate('Y-m-d H:i:s', $tls['from']) . ' UTC',
+                'Valid until' => $tls['until'] === null ? '' : gmdate('Y-m-d H:i:s', $tls['until']) . ' UTC',
+                'SHA-256' => $tls['fingerprint'],
+            ];
+            showFields($fields);
+        }
+    }
 }
 
 function showFields(array $fields): void
 {
-    echo '<dl>';
+    echo '<ul>';
     foreach ($fields as $label => $value) {
         if ($value !== '' && $value !== null && $value !== false) {
-            echo '<dt>' . e($label) . '</dt><dd>' . marked((string) $value) . '</dd>';
+            echo '<li><strong>' . e($label) . ':</strong> ' . marked((string) $value) . '</li>';
         }
     }
-    echo '</dl>';
+    echo '</ul>';
 }
 
 function showIpDetails(string $ip): void
@@ -963,41 +995,47 @@ function showDomainResults(string $name, bool $compare): void
         $warnings[] = "Multiple SPF records found for $name.";
     }
     showWarnings($warnings);
-    showDomain($name, $records, $addresses, $metadata);
+    showDomainAddresses($records, $addresses, $metadata);
     if ($firstIp !== null) {
         $ptrs = ptrRecords($firstIp);
         if ($ptrs) {
-            echo '<p><strong>PTR</strong> <code>' . marked(implode(', ', $ptrs)) . '</code></p>';
+            echo '<p>Resolved Hostname: ' . marked(implode(', ', $ptrs)) . '</p>';
+        } else {
+            echo '<p class="muted">Resolved Hostname not available.</p>';
+        }
+    }
+    if ($root === $name && strlen($name) <= 249) {
+        $www = 'www.' . $name;
+        $wwwIps = array_keys(addressRecords($www, dnsRecords($www, DNS_A | DNS_AAAA | DNS_CNAME)));
+        echo '<p>Addresses for <a href="' . e(lookupUrl($www)) . '">' . e($www) . '</a>: ';
+        if ($wwwIps) {
+            foreach ($wwwIps as $index => $ip) {
+                if ($index > 0) {
+                    echo ', ';
+                }
+                showIp($ip);
+            }
+            echo '</p><p>' . (array_diff($wwwIps, array_keys($addresses)) || array_diff(array_keys($addresses), $wwwIps)
+                ? 'The www and non-www address lists differ.' : 'Both www and non-www have the same addresses.') . '</p>';
+        } else {
+            echo 'No A or AAAA addresses found.</p>';
         }
     }
     if ($checkTls) {
-        showTls($firstIp, $tls);
+        showTls($name, $firstIp, $tls);
     }
+    showDomainRecords($name, $records, $root, $rootRecords);
     showDnsComparison($name, $compare);
     if ($root !== null && $root !== $name) {
         ?>
         <details>
             <summary>Registered domain <span><?= e($root) ?></span></summary>
             <div class="detail-body">
-                <?php showDomain($root, $rootRecords, $rootAddresses, $metadata); ?>
+                <?php
+                showDomainAddresses($rootRecords, $rootAddresses, $metadata);
+                showDomainRecords($root, $rootRecords);
+                ?>
                 <p><a href="<?= e(lookupUrl($root)) ?>">Open full lookup for <?= e($root) ?></a></p>
-            </div>
-        </details>
-        <?php
-    }
-    if ($root === $name && strlen($name) <= 249) {
-        $www = 'www.' . $name;
-        $wwwIps = array_keys(addressRecords($www, dnsRecords($www, DNS_A | DNS_AAAA | DNS_CNAME)));
-        ?>
-        <details>
-            <summary>Compare with <?= e($www) ?></summary>
-            <div class="detail-body">
-                <?php if ($wwwIps): ?>
-                    <p><?= array_diff($wwwIps, array_keys($addresses)) || array_diff(array_keys($addresses), $wwwIps)
-                        ? 'The address lists differ.' : 'Both names have the same addresses.' ?></p>
-                    <ul><?php foreach ($wwwIps as $ip): ?><li><?php showIp($ip); ?></li><?php endforeach; ?></ul>
-                <?php else: ?><p class="muted">No A or AAAA addresses found for this name.</p><?php endif; ?>
-                <p><a href="<?= e(lookupUrl($www)) ?>">Open lookup for <?= e($www) ?></a></p>
             </div>
         </details>
         <?php
@@ -1042,6 +1080,8 @@ if ($submitted !== null) {
     <title>Domain Information Tool</title>
     <style>
         body { font-family: Arial, sans-serif; background: #fff; }
+        input, button { font-family: inherit; }
+        code { font-family: inherit; font-size: inherit; }
         h1 { color: #333; }
         form { margin-bottom: 20px; }
         label { display: block; font-weight: bold; margin-bottom: 5px; }
@@ -1063,7 +1103,7 @@ if ($submitted !== null) {
         hr { margin-top: 20px; }
         ul { list-style-type: none; padding: 0; }
         ul li { margin-bottom: 5px; }
-        strong, dt { color: #007BFF; }
+        strong { color: #007BFF; }
         a { color: #007BFF; }
         :focus-visible { outline: 2px solid #007BFF; outline-offset: 3px; }
         .row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
@@ -1080,9 +1120,6 @@ if ($submitted !== null) {
         .record p { margin: 5px 0; }
         .parts { list-style-type: disc; padding-left: 20px; }
         .source-links { padding-left: 20px; list-style-type: disc; }
-        dl { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 5px 10px; margin: 10px 0; }
-        dt { font-weight: bold; }
-        dd { margin: 0; }
         .resolver-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
         .notices, .warning { color: red; font-weight: bold; }
         .good { color: #196246; }
@@ -1091,8 +1128,6 @@ if ($submitted !== null) {
             .row { flex-direction: column; align-items: stretch; }
             input[type="text"] { box-sizing: border-box; max-width: none; }
             .resolver-grid { grid-template-columns: 1fr; }
-            dl { display: block; }
-            dd { margin-bottom: 8px; }
         }
     </style>
 </head>

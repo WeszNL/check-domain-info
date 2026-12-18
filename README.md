@@ -2,11 +2,11 @@
 
 A PHP tool for looking up domains, subdomains and public IPv4 and IPv6 addresses. The entire application is contained in `check_domain.php`.
 
-- **Domain or URL** — A and AAAA records with TTL, ASN, organization and country flag, plus PTR for the first public address and a TLS check on port 443. Expand DNS for CNAME, MX, NS, SOA and CAA records, or TXT for records including SPF and DMARC.
+- **Domain or URL** — A and AAAA records with TTL, ASN, organization and country flag, plus PTR for the first public address, TLS certificate information, MX, NS, TXT, SPF and DMARC are displayed directly. Expand additional DNS records for CNAME, SOA and CAA.
 - **Subdomain** — the same DNS and TXT information for the entered name, with an expandable section for the registered domain according to the ICANN section of the Public Suffix List, for example `example.co.uk`.
 - **IP address** — reverse DNS (PTR), forward DNS verification for up to three PTR names, ASN, provider, approximate location, BGP prefix, origin ASN(s) and selected WHOIS network registration details. IP addresses and valid PTR names are clickable.
 - **External sources** — direct links to IPinfo, RIPEstat and RDAP from public IP results. When a prefix or ASN is available, links to Hurricane Electric BGP Toolkit or bgp.tools are also shown.
-- **TXT** — DNS character strings are joined per record. Structured records show their parts and raw value. Look up a known DKIM selector, such as `selector._domainkey.example.com`, to view its TXT records.
+- **TXT** — DNS character strings are joined per record. Raw values are displayed directly, with expandable parsed fields for structured records. Look up a known DKIM selector, such as `selector._domainkey.example.com`, to view its TXT records.
 - **Compare DNS** — expand **Compare DNS resolvers** to compare A, AAAA and TXT records from Cloudflare and Google. The comparison ignores TTL and record order. Unavailable resolvers are reported separately.
 - **Warnings** — expired or soon-to-expire TLS certificates, certificate verification failures, multiple SPF records and PTR names that do not resolve back to the IP appear near the top of the results.
 
