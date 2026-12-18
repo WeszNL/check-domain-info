@@ -12,7 +12,7 @@ A PHP tool for looking up domains, subdomains and public IPv4 and IPv6 addresses
 
 ## Running locally
 
-Use PHP 8.2 or newer with cURL, Intl, Mbstring and OpenSSL. On Debian and Ubuntu, the packages `php-cli php-curl php-intl php-mbstring publicsuffix` provide the required components. Composer is unnecessary.
+Use PHP 8.2 or newer with cURL, Intl and OpenSSL. On Debian and Ubuntu, the packages `php-cli php-curl php-intl publicsuffix` provide the required components. Composer is unnecessary. Basic DNS and IP lookups can still work without cURL or Intl for ASCII domain names. TLS checks require PHP 8.2 or newer and OpenSSL.
 
 ```bash
 php -S 127.0.0.1:8000

@@ -44,6 +44,9 @@ function canonicalIp(string $value): ?string
 
 function asciiName(string $name): string
 {
+    if (!function_exists('idn_to_ascii')) {
+        return preg_match('/^[\x00-\x7f]+$/D', $name) ? strtolower($name) : '';
+    }
     return strtolower(idn_to_ascii($name, IDNA_NONTRANSITIONAL_TO_ASCII, INTL_IDNA_VARIANT_UTS46) ?: '');
 }
 
@@ -77,16 +80,27 @@ function normalizeLookup(string $input): ?string
 
 function isPublicIp(string $ip): bool
 {
-    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)) {
+    $hasGlobalFilter = defined('FILTER_FLAG_GLOBAL_RANGE');
+    $flags = $hasGlobalFilter
+        ? FILTER_FLAG_GLOBAL_RANGE
+        : FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+    if (!filter_var($ip, FILTER_VALIDATE_IP, $flags)) {
         return false;
     }
     $bytes = inet_pton($ip);
     if (strlen($bytes) === 4) {
+        if (!$hasGlobalFilter) {
+            // Conservatively exclude additional special-use ranges for passive lookups on older PHP.
+            if (preg_match('/^(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|192\.(?:0\.(?:0|2)|88\.99)\.|198\.(?:18|19|51\.100)\.|203\.0\.113\.)/', $ip)) {
+                return false;
+            }
+        }
         return ord($bytes[0]) < 224;
     }
     // Only global unicast. Exclude 6to4 and IANA's special assignments in 2001::/23.
     return (ord($bytes[0]) & 0xe0) === 0x20
         && !str_starts_with($bytes, "\x20\x02")
+        && !str_starts_with($bytes, "\x20\x01\x0d\xb8")
         && !(str_starts_with($bytes, "\x20\x01") && ord($bytes[2]) < 2)
         && !(str_starts_with($bytes, "\x3f\xff") && ord($bytes[2]) < 16);
 }
@@ -206,7 +220,7 @@ function cymruRouting(string $ip): array
         [$asns, $prefix] = array_pad(explode('|', txtValue($record), 3), 2, '');
         $prefix = trim($prefix);
         $asns = preg_split('/\s+/', trim($asns));
-        if (!validBgpPrefix($prefix) || array_filter($asns, 'ctype_digit') !== $asns) {
+        if (!validBgpPrefix($prefix) || array_filter($asns, static fn (string $asn): bool => preg_match('/^[0-9]+$/D', $asn) === 1) !== $asns) {
             continue;
         }
         $routes[$prefix] = array_unique(array_merge($routes[$prefix] ?? [], $asns));
@@ -223,6 +237,11 @@ function fetchJson(array $urls, array $headers = [], array &$failures = []): arr
 {
     $failures = [];
     if (!$urls) {
+        return [];
+    }
+    if (!function_exists('curl_multi_init')) {
+        $failures = array_fill_keys(array_keys($urls), 'unavailable');
+        error_log('Domain lookup: PHP cURL extension unavailable');
         return [];
     }
     $timeout = min(3500, lookupBudgetMs());
@@ -324,7 +343,7 @@ function ipLocation(array $geo): string
 {
     $code = $geo['country_code'] ?? '';
     $flag = preg_match('/^[A-Z]{2}$/D', $code)
-        ? mb_chr(0x1f1e6 + ord($code[0]) - 65, 'UTF-8') . mb_chr(0x1f1e6 + ord($code[1]) - 65, 'UTF-8') . ' '
+        ? html_entity_decode(sprintf('&#%d;&#%d;', 0x1f1e6 + ord($code[0]) - 65, 0x1f1e6 + ord($code[1]) - 65), ENT_QUOTES, 'UTF-8') . ' '
         : '';
     $country = $geo['country'] ?? $code;
     $city = $geo['city'] ?? '';
@@ -334,6 +353,9 @@ function ipLocation(array $geo): string
 
 function tlsCertificate(string $name, string $ip, bool $verify): array
 {
+    if (!defined('FILTER_FLAG_GLOBAL_RANGE') || !function_exists('openssl_x509_parse')) {
+        return ['unsupported' => true];
+    }
     // Use this same numeric destination for the verified and diagnostic handshakes.
     if (!isPublicIp($ip) || str_contains($name, '_')) {
         return [];
@@ -687,9 +709,11 @@ function showTls(?string $ip, array $tls): void
             } else {
                 echo '<p><code>' . e(str_contains($ip, ':') ? "[$ip]:443" : "$ip:443") . '</code></p>';
                 if (!isset($tls['verified'])) {
-                    echo !empty($tls['timedOut'])
+                    echo !empty($tls['unsupported'])
+                        ? '<p class="muted">TLS checks require PHP 8.2 or newer and OpenSSL.</p>'
+                        : (!empty($tls['timedOut'])
                         ? '<p class="muted">The TLS connection timed out.</p>'
-                        : '<p class="muted">No TLS certificate retrieved.</p>';
+                        : '<p class="muted">No TLS certificate retrieved.</p>');
                 } else {
                     echo $tls['verified']
                         ? '<p class="good">Certificate verified for this hostname.</p>'
@@ -785,7 +809,7 @@ function showIpDetails(string $ip): void
     }
     // With no routing result, the provider ASN remains useful as a manual lookup.
     foreach (($routing['asns'] ?? []) ?: [$geo['connection']['asn'] ?? ''] as $asn) {
-        if (ctype_digit((string) $asn)) {
+        if (preg_match('/^[0-9]+$/D', (string) $asn)) {
             $links["AS$asn on bgp.tools"] = 'https://bgp.tools/as/' . $asn;
         }
     }
@@ -1004,7 +1028,8 @@ if ($submitted !== null) {
         ob_end_clean();
         http_response_code(500);
         $lookupError = bin2hex(random_bytes(6));
-        error_log(sprintf('Domain lookup [%s]: %s at %s:%d', $lookupError, get_class($exception),
+        error_log(sprintf('Domain lookup [%s]: %s (%s) at %s:%d', $lookupError, get_class($exception),
+            json_encode(substr($exception->getMessage(), 0, 1000), JSON_INVALID_UTF8_SUBSTITUTE),
             $exception->getFile(), $exception->getLine()));
     }
 }
