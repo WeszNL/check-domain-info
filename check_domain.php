@@ -90,7 +90,7 @@ function isPublicIp(string $ip): bool
     $bytes = inet_pton($ip);
     if (strlen($bytes) === 4) {
         if (!$hasGlobalFilter) {
-            // Conservatively exclude additional special-use ranges for passive lookups on older PHP.
+            // Conservatively exclude additional IANA special-use ranges on older PHP.
             if (preg_match('/^(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|192\.(?:0\.(?:0|2)|88\.99)\.|198\.(?:18|19|51\.100)\.|203\.0\.113\.)/', $ip)) {
                 return false;
             }
@@ -353,7 +353,7 @@ function ipLocation(array $geo): string
 
 function tlsCertificate(string $name, string $ip, bool $verify): array
 {
-    if (!defined('FILTER_FLAG_GLOBAL_RANGE') || !function_exists('openssl_x509_parse')) {
+    if (!function_exists('openssl_x509_parse')) {
         return ['unsupported' => true];
     }
     // Use this same numeric destination for the verified and diagnostic handshakes.
@@ -746,7 +746,7 @@ function showTls(string $name, ?string $ip, array $tls): void
         echo '<p><strong>Endpoint:</strong> ' . e(str_contains($ip, ':') ? "[$ip]:443" : "$ip:443") . '</p>';
         if (!isset($tls['verified'])) {
             echo !empty($tls['unsupported'])
-                ? '<p class="muted">TLS checks require PHP 8.2 or newer and OpenSSL.</p>'
+                ? '<p class="muted">TLS checks require the PHP OpenSSL extension.</p>'
                 : (!empty($tls['timedOut'])
                 ? '<p class="muted">The TLS connection timed out.</p>'
                 : '<p class="muted">No TLS certificate retrieved.</p>');
